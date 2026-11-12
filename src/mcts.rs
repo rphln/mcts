@@ -157,24 +157,25 @@ impl<G: GameState> Mcts<G> {
     /// Panics if there are no legal moves available during the search.
     pub fn select_and_expand(
         &mut self,
-        node: usize,
+        mut node: usize,
         game: &mut G,
         rng: &mut impl Rng,
     ) -> usize {
+        // Invariant: A node has children only if it has been visited at least
+        // once and is non-terminal.
+        while !self.nodes[node].is_leaf() {
+            node = self.select_node(node, rng);
+
+            let (mov, _) = self.moves.get_index(self.nodes[node].mov).unwrap();
+            game.play(mov);
+        }
+
         if self.nodes[node].visits == 0 || game.is_over() {
             return node;
         }
 
-        if self.nodes[node].is_leaf() {
-            self.expand_node(node, game, rng);
-        }
-
-        let next = self.select_node(node, rng);
-
-        let (mov, _) = self.moves.get_index(self.nodes[next].mov).unwrap();
-        game.play(mov);
-
-        self.select_and_expand(next, game, rng)
+        self.expand_node(node, game, rng);
+        self.select_and_expand(node, game, rng)
     }
 
     /// Expands a leaf node by generating all legal moves. Upon reaching a
