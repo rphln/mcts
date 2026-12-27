@@ -448,23 +448,31 @@ impl<G: GameState> Mcts<G> {
     /// corresponding child the new root of the tree, accessible at index `0`
     /// after the call.
     ///
-    /// Returns `None` if the current root has no child corresponding to `mov`.
+    /// If the current root has no child for `mov`, the method clears the tree
+    /// and creates a new root for `mov`.
     ///
     /// This method invalidates all existing indices into the tree.
-    #[must_use]
-    pub fn reroot_to_move(mut self, mov: G::Move) -> Option<Self> {
-        let entry = self.moves.entry(mov);
-        let key = entry.index();
+    pub fn reroot_to_move(&mut self, mov: G::Move) {
+        let child = self.moves.get_index_of(&mov).and_then(|handle| {
+            let head = self.nodes[0].head;
+            let last = self.nodes[0].last;
 
-        let _ = entry.or_default();
+            (head..last).find(|&child| self.nodes[child].mov == handle)
+        });
 
-        let head = self.nodes[0].head;
-        let last = self.nodes[0].last;
+        if let Some(root) = child {
+            self.reroot(root);
+        } else {
+            self.nodes.clear();
+            self.moves.clear();
 
-        let child = (head..last).find(|&child| self.nodes[child].mov == key)?;
-        self.reroot(child);
+            let entry = self.moves.entry(mov);
+            let handle = entry.index();
 
-        Some(self)
+            let _ = entry.or_default();
+
+            self.nodes.push(Node::new(SENTINEL, handle));
+        }
     }
 
     /// Combined mark-and-sweep and re-rooting primitive that retains the
