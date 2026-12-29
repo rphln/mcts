@@ -112,16 +112,52 @@ impl GameState for ConnectFour {
     }
 }
 
-fn search(nodes: usize) -> Option<usize> {
+fn search(nodes: usize) -> Mcts<ConnectFour> {
     let game = ConnectFour::new();
 
     let mut rng = StdRng::seed_from_u64(0);
     let mut mcts = Mcts::new(0, MctsOptions::default());
 
-    mcts.search(0, &game, &mut rng, None, None, Some(nodes))
+    mcts.search(0, &game, &mut rng, None, None, Some(nodes));
+    mcts
 }
 
 #[bench]
 fn bench_search_250k_nodes(b: &mut Bencher) {
     b.iter(|| search(black_box(250_000)));
+}
+
+#[bench]
+fn bench_clone(b: &mut Bencher) {
+    let mcts = search(2_500_000);
+
+    b.iter(|| {
+        let _mcts = black_box(mcts.clone());
+    });
+}
+
+#[bench]
+fn bench_prune(b: &mut Bencher) {
+    let mcts = search(2_500_000);
+
+    b.iter(|| {
+        // Use-case: garbage collection.
+        let visits = black_box(16);
+        let mut mcts = black_box(mcts.clone());
+
+        mcts.prune(|node| node.visits < visits);
+    });
+}
+
+#[bench]
+fn bench_reroot(b: &mut Bencher) {
+    let mcts = search(2_500_000);
+
+    b.iter(|| {
+        // Use-case: re-rooting into a move.
+        let root = black_box(1);
+        let mut mcts = black_box(mcts.clone());
+
+        mcts.reroot(root);
+    });
 }
