@@ -428,7 +428,7 @@ impl<G: GameState> Mcts<G> {
     /// visited.
     ///
     /// This method invalidates all existing indices into the tree.
-    pub fn prune(&mut self, should_prune: impl FnMut(&Node) -> bool) {
+    pub fn prune(&mut self, should_prune: impl FnMut(usize, &Node) -> bool) {
         self.compact(0, should_prune);
     }
 
@@ -441,7 +441,7 @@ impl<G: GameState> Mcts<G> {
     ///
     /// Panics if `node` is out of bounds.
     pub fn reroot(&mut self, node: usize) {
-        self.compact(node, |_node| false);
+        self.compact(node, |_index, _node| false);
     }
 
     /// Discards everything outside the subtree reached by `mov`, making the
@@ -488,7 +488,11 @@ impl<G: GameState> Mcts<G> {
     /// # Panics
     ///
     /// Panics if `root` is out of bounds.
-    fn compact(&mut self, root: usize, mut should_prune: impl FnMut(&Node) -> bool) {
+    fn compact(
+        &mut self,
+        root: usize,
+        mut should_prune: impl FnMut(usize, &Node) -> bool,
+    ) {
         let len = self.nodes.len();
         assert!(root < len, "root out of bounds");
 
@@ -502,7 +506,7 @@ impl<G: GameState> Mcts<G> {
         map[root] = 0;
         dst += 1;
 
-        if should_prune(&self.nodes[root]) {
+        if should_prune(root, &self.nodes[root]) {
             self.nodes[root].head = SENTINEL;
             self.nodes[root].last = SENTINEL;
         }
@@ -523,7 +527,7 @@ impl<G: GameState> Mcts<G> {
             map[src] = dst;
             dst += 1;
 
-            if should_prune(node) {
+            if should_prune(src, node) {
                 self.nodes[src].head = SENTINEL;
                 self.nodes[src].last = SENTINEL;
             }
