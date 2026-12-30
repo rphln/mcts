@@ -145,7 +145,7 @@ fn bench_prune(b: &mut Bencher) {
         let visits = black_box(16);
         let mut mcts = black_box(mcts.clone());
 
-        mcts.prune(|_index, node| node.visits < visits);
+        mcts.reclaim(0, |_index, node| node.visits < visits);
     });
 }
 
@@ -158,6 +158,6 @@ fn bench_reroot(b: &mut Bencher) {
         let root = black_box(1);
         let mut mcts = black_box(mcts.clone());
 
-        mcts.reroot(root);
+        mcts.reclaim(root, |_index, _node| false);
     });
 }

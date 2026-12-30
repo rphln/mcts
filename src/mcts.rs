@@ -53,7 +53,7 @@ use crate::{
 /// **Batched evaluation.** Multiple leaf nodes can be expanded and evaluated
 /// before their rewards are back-propagated.
 ///
-/// **Garbage collection.** When invoked, `prune` severs subtrees with visits
+/// **Garbage collection.** When invoked, `reclaim` severs subtrees with visits
 /// below a threshold (Powley et al., 2017)[^7].
 ///
 /// [^1]: C.B. Browne et al. A Survey of Monte Carlo Tree Search Methods.
@@ -421,37 +421,22 @@ impl<G: GameState> Mcts<G> {
         elapsed
     }
 
-    /// Severs the descendants of each node for which `should_prune` returns
-    /// `true`, leaving the node itself as a leaf (Powley et al., 2017) [7].
+    /// Makes the position after `mov` the new root of the tree.
     ///
-    /// Descendants of an already-severed node are discarded without being
-    /// visited.
+    /// When the game advances by `mov`, use this method to keep the search
+    /// below that move.
     ///
-    /// This method invalidates all existing indices into the tree.
-    pub fn prune(&mut self, should_prune: impl FnMut(usize, &Node) -> bool) {
-        self.compact(0, should_prune);
-    }
-
-    /// Discards everything outside the subtree rooted at `node`, making `node`
-    /// the new root of the tree, accessible at index `0` after the call.
+    /// If the root has a child for `mov`, that child becomes the new root and
+    /// keeps its whole subtree. The method discards all other nodes and removes
+    /// their visits and values from the per-move statistics.
     ///
-    /// This method invalidates all existing indices into the tree.
+    /// Otherwise, nothing carries over. The method clears the tree and all
+    /// per-move statistics, and then creates a new root for `mov`. This happens
+    /// if the search never expanded the root, or if [`Mcts::reclaim`] discarded
+    /// its children.
     ///
-    /// # Panics
-    ///
-    /// Panics if `node` is out of bounds.
-    pub fn reroot(&mut self, node: usize) {
-        self.compact(node, |_index, _node| false);
-    }
-
-    /// Discards everything outside the subtree reached by `mov`, making the
-    /// corresponding child the new root of the tree, accessible at index `0`
-    /// after the call.
-    ///
-    /// If the current root has no child for `mov`, the method clears the tree
-    /// and creates a new root for `mov`.
-    ///
-    /// This method invalidates all existing indices into the tree.
+    /// The call puts the new root at index `0` and invalidates all existing
+    /// indices into the tree.
     pub fn reroot_to_move(&mut self, mov: G::Move) {
         let child = self.moves.get_index_of(&mov).and_then(|handle| {
             let head = self.nodes[0].head;
@@ -461,7 +446,7 @@ impl<G: GameState> Mcts<G> {
         });
 
         if let Some(root) = child {
-            self.reroot(root);
+            self.reclaim(root, |_index, _node| false);
         } else {
             self.nodes.clear();
             self.moves.clear();
@@ -475,101 +460,120 @@ impl<G: GameState> Mcts<G> {
         }
     }
 
-    /// Combined mark-and-sweep and re-rooting primitive that retains the
-    /// subtree rooted at `root` and prunes it according to `should_prune`.
+    /// Makes `root` the new root of the tree and prunes its subtree with
+    /// `filter`.
     ///
-    /// Severs the descendants of each node for which `should_prune` returns
-    /// `true`, leaving the node itself as a leaf. Descendants of an already-
-    /// severed node are discarded without being visited.
+    /// The method discards every node outside the subtree of `root`. Inside
+    /// that subtree, it also discards the descendants of each node for which
+    /// `filter` returns `true`. Such a node stays in the tree as a leaf (Powley
+    /// et al., 2017) [7].
     ///
-    /// The node at `root` is never removed; severing it collapses the subtree
-    /// to a single node.
+    /// If `filter` returns `true` for `root` itself, only `root` remains. The
+    /// method also removes the visits and values of all discarded nodes from
+    /// the per-move statistics.
+    ///
+    /// The call puts the new root at index `0` and invalidates all existing
+    /// indices into the tree. Discarded nodes leave room for new ones, but the
+    /// allocation does not shrink.
+    ///
+    /// # Filtering
+    ///
+    /// All indices that `filter` receives refer to the tree as it was before
+    /// the call. This includes its first argument and the node's `parent`,
+    /// `head`, and `last` fields.
+    ///
+    /// To reroot without pruning, pass `|_index, _node| false` as `filter`. To
+    /// prune without rerooting, pass `0` as `root`.
+    ///
+    /// Do not rely on side effects in `filter`. The method makes no promise
+    /// about which nodes it passes to `filter`, how often, or in what order.
     ///
     /// # Panics
     ///
     /// Panics if `root` is out of bounds.
-    fn compact(
-        &mut self,
-        root: usize,
-        mut should_prune: impl FnMut(usize, &Node) -> bool,
-    ) {
+    pub fn reclaim(&mut self, root: usize, filter: impl Fn(usize, &Node) -> bool) {
         let len = self.nodes.len();
         assert!(root < len, "root out of bounds");
 
+        // Invariant: Each node comes before its children, and siblings are
+        // contiguous. Both phases below rely on this, and the sweep phase
+        // preserves it.
+
         // region: Mark phase.
 
-        // Relocation map: `map[src] = dst`, or `SENTINEL` if reclaimed.
-        let mut map = vec![SENTINEL; len];
-        let mut dst = 0;
+        for node in &mut self.nodes[..root] {
+            node.head = SENTINEL;
+            node.last = SENTINEL;
 
-        // The root is always retained; pruning it merely severs its children.
-        map[root] = 0;
-        dst += 1;
-
-        if should_prune(root, &self.nodes[root]) {
-            self.nodes[root].head = SENTINEL;
-            self.nodes[root].last = SENTINEL;
+            node.parent = SENTINEL;
         }
 
-        // Combined mark and relocation table pass. Walking parents before
-        // children lets each node observe its parent's already-decided fate.
+        let node = &mut self.nodes[root];
+
+        // The root still has its old `parent` here, so a filter must use the
+        // index to identify it.
+        if node.head != SENTINEL && filter(root, node) {
+            node.head = SENTINEL;
+            node.last = SENTINEL;
+        }
+
+        // The root gets `SENTINEL` as `parent` like the discarded nodes, but
+        // the sweep phase keeps it.
+        node.parent = SENTINEL;
+
         for src in (root + 1)..len {
-            let node = &self.nodes[src];
+            let parent = &self.nodes[self.nodes[src].parent];
+            let is_orphan = parent.head == SENTINEL;
 
-            let parent = node.parent;
-            assert!(parent < src, "tree must be topologically ordered");
+            let node = &mut self.nodes[src];
 
-            // Skip descendants of anything already reclaimed or severed.
-            if map[parent] == SENTINEL || self.nodes[parent].head == SENTINEL {
-                continue;
+            if is_orphan || (node.head != SENTINEL && filter(src, node)) {
+                node.head = SENTINEL;
+                node.last = SENTINEL;
             }
 
-            map[src] = dst;
-            dst += 1;
-
-            if should_prune(src, node) {
-                self.nodes[src].head = SENTINEL;
-                self.nodes[src].last = SENTINEL;
+            if is_orphan {
+                node.parent = SENTINEL;
             }
         }
 
         // endregion
         // region: Sweep phase.
 
-        // Clean up the history entries.
-        for (node, &dst) in self.nodes.iter().zip(&map) {
-            if dst == SENTINEL {
-                self.moves[node.mov].remove_batch(node.value, node.visits);
-            }
+        for node in &self.nodes[..root] {
+            self.moves[node.mov].remove_batch(node.value, node.visits);
         }
 
-        // Compact survivors and rewrite their pointers.
+        let mut dst = 0;
+
         for src in root..len {
-            let dst = map[src];
-            if dst == SENTINEL {
+            let Node { mov, parent, head, last, visits, value, .. } = self.nodes[src];
+
+            let is_orphan = src != root && parent == SENTINEL;
+            if is_orphan {
+                self.moves[mov].remove_batch(value, visits);
                 continue;
             }
 
-            assert!(dst <= src);
+            if head != SENTINEL {
+                for child in &mut self.nodes[head..last] {
+                    child.parent = dst;
+                }
+            }
+
+            if let Some(parent) = self.nodes.get_mut(parent)
+                && parent.head == src
+            {
+                parent.last = dst + (parent.last - parent.head);
+                parent.head = dst;
+            }
+
             self.nodes.swap(src, dst);
-
-            let node = &mut self.nodes[dst];
-
-            if !node.is_root() {
-                node.parent = map[node.parent];
-            }
-
-            if !node.is_leaf() {
-                let head = map[node.head];
-                let last = map[node.head] + (node.last - node.head);
-
-                node.head = head;
-                node.last = last;
-            }
+            dst += 1;
         }
 
-        // endregion
-
         self.nodes.truncate(dst);
+
+        // endregion
     }
 }
